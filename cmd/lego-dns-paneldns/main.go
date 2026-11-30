@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/Veeau/lego-dns-paneldns/paneldns"
+	"github.com/hostingsimple/lego-dns-paneldns/paneldns"
 )
 
 func main() {

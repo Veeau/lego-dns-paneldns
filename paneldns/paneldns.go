@@ -1,5 +1,5 @@
 // Package paneldns implements a lego DNS provider for PanelDNS.
-// https://github.com/Veeau/lego-dns-paneldns
+// https://github.com/hostingsimple/lego-dns-paneldns
 package paneldns
 
 import (
