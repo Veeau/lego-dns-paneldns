@@ -1,11 +1,13 @@
 // Package stub is an in-memory stand-in for the parts of the PanelDNS v1 API
-// the provider uses, for tests only. It follows PanelDNS 3.152.0:
+// the provider uses, for tests only. It follows PanelDNS 3.152.0, and
+// DUP-RECORD-02 for the duplicate refusal:
 //
 //   - GET /api/v1/zones?name=<zone> matches the name exactly (no trailing dot).
 //   - GET /api/v1/zones/{id}/records honours per_page (1-500, default 200) and page,
 //     and answers {"ok":true,"data":[...],"meta":{"page","per_page","total"}}.
 //   - POST /api/v1/zones/{id}/records needs name, type, content and ttl 60-86400 (else 422)
-//     and refuses a duplicate name+type+content with 422.
+//     and refuses a duplicate name+type+content with 422, "reason":"duplicate_record"
+//     and the existing record's "record_id".
 //   - DELETE /api/v1/zones/{id}/records/{rid} answers 200 {"ok":true,"data":null}, or 404 for an unknown record.
 package stub
 
@@ -50,6 +52,17 @@ type Server struct {
 	// QueueWrites makes record writes answer 202, as PanelDNS does when the
 	// org's approval workflow queues the token user's changes.
 	QueueWrites bool
+	// LoseNextCreate stores the next created record, then closes the
+	// connection without a response: the client never learns it succeeded.
+	LoseNextCreate bool
+	// LegacyDuplicate answers a duplicate with a bare 422 (no reason or
+	// record_id), as PanelDNS did before DUP-RECORD-02.
+	LegacyDuplicate bool
+	// RefuseCreate, when set, is the body of a 422 every create answers
+	// ("error" and optionally "reason").
+	RefuseCreate map[string]any
+	// Creates counts POST /records requests.
+	Creates int
 }
 
 // New starts a stub holding the given zones (IDs from 1 in order).
@@ -82,6 +95,18 @@ func (s *Server) TXT(zone, name string) []Record {
 		if r.ZoneID == s.zones[zone] && r.Type == "TXT" && r.Name == name {
 			out = append(out, *r)
 		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Records returns every stored record, sorted by ID.
+func (s *Server) Records() []Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Record, 0, len(s.records))
+	for _, r := range s.records {
+		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -210,6 +235,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, zoneID int) {
 		Content string `json:"content"`
 		TTL     *int   `json:"ttl"`
 	}
+	s.Creates++
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		s.fail(w, http.StatusUnprocessableEntity, "Invalid JSON.")
 		return
@@ -225,9 +251,27 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, zoneID int) {
 		s.fail(w, http.StatusUnprocessableEntity, "Record name must be relative to the zone.")
 		return
 	}
+	if s.RefuseCreate != nil {
+		body := map[string]any{"ok": false, "code": http.StatusUnprocessableEntity}
+		for k, v := range s.RefuseCreate {
+			body[k] = v
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.NewEncoder(w).Encode(body)
+		return
+	}
 	for _, rec := range s.records {
 		if rec.ZoneID == zoneID && rec.Name == in.Name && rec.Type == in.Type && rec.Content == in.Content {
-			s.fail(w, http.StatusUnprocessableEntity, "The zone already has this record.")
+			msg := fmt.Sprintf("This zone already has the record %s %s %s. A zone holds each record once: edit the existing record to change its TTL.", in.Name, in.Type, in.Content)
+			if s.LegacyDuplicate {
+				s.fail(w, http.StatusUnprocessableEntity, msg)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg, "code": http.StatusUnprocessableEntity,
+				"reason": "duplicate_record", "record_id": rec.ID})
 			return
 		}
 	}
@@ -238,5 +282,16 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, zoneID int) {
 	s.nextID++
 	rec := &Record{ID: s.nextID, ZoneID: zoneID, Name: in.Name, Type: in.Type, Content: in.Content, TTL: *in.TTL}
 	s.records[rec.ID] = rec
+	if s.LoseNextCreate {
+		// Stored, but the client never hears back: close with no response.
+		s.LoseNextCreate = false
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		panic(http.ErrAbortHandler)
+	}
 	s.ok(w, http.StatusCreated, map[string]any{"data": rec})
 }

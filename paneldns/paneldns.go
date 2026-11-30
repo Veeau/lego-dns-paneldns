@@ -272,10 +272,18 @@ type createRecordRequest struct {
 	TTL     int    `json:"ttl"`
 }
 
+// reasonDuplicateRecord is the "reason" PanelDNS puts on the 422 refusing a
+// record the zone already holds, with the existing record's "record_id".
+const reasonDuplicateRecord = "duplicate_record"
+
 // apiError is a non-2xx answer from PanelDNS.
 type apiError struct {
 	Status  int
 	Message string
+	// Reason and RecordID are PanelDNS's machine-readable refusal, when it
+	// sends one ("reason":"duplicate_record" with "record_id").
+	Reason   string
+	RecordID int
 }
 
 func (e *apiError) Error() string {
@@ -333,6 +341,9 @@ func (d *DNSProvider) createRecord(zoneID int, name, content string) (int, error
 	}
 	status, err := d.doRequest(http.MethodPost, endpoint, body, &envelope)
 	if err != nil {
+		if id, ok := d.adoptDuplicate(err, zoneID, content); ok {
+			return id, nil
+		}
 		return 0, err
 	}
 	if status == http.StatusAccepted {
@@ -341,6 +352,37 @@ func (d *DNSProvider) createRecord(zoneID int, name, content string) (int, error
 		return 0, errors.New("PanelDNS queued the record for approval (HTTP 202); use a token whose user can write records without approval")
 	}
 	return envelope.Data.ID, nil
+}
+
+// adoptDuplicate returns the record the zone already holds when err is
+// PanelDNS's 422 refusing the TXT record as a duplicate: an earlier Present
+// whose response was lost (a timeout, a dropped connection) created it, and
+// lego is trying again. The record is adopted, so CleanUp deletes it.
+//
+// PanelDNS names a duplicate with "reason":"duplicate_record" and its
+// "record_id". Without a reason (older PanelDNS) the zone's records are
+// searched for the value: a challenge value is a fresh random digest, so a TXT
+// record holding it is the one an earlier Present made, never someone else's.
+// Any other 422, and any other status, is not adopted.
+func (d *DNSProvider) adoptDuplicate(err error, zoneID int, content string) (int, bool) {
+	var ae *apiError
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
+		return 0, false
+	}
+	switch ae.Reason {
+	case reasonDuplicateRecord:
+		if ae.RecordID > 0 {
+			return ae.RecordID, true
+		}
+	case "":
+	default:
+		return 0, false
+	}
+	ids, ferr := d.findRecords(zoneID, content)
+	if ferr != nil || len(ids) == 0 {
+		return 0, false
+	}
+	return ids[0], true
 }
 
 // findRecords pages through the zone's records and returns the IDs of the
@@ -429,7 +471,15 @@ func (d *DNSProvider) doRequest(method, endpoint string, body, result any) (int,
 	}
 
 	if resp.StatusCode >= 300 {
-		return resp.StatusCode, &apiError{Status: resp.StatusCode, Message: errorMessage(respBody)}
+		ae := &apiError{Status: resp.StatusCode, Message: errorMessage(respBody)}
+		var refusal struct {
+			Reason   string `json:"reason"`
+			RecordID int    `json:"record_id"`
+		}
+		if json.Unmarshal(respBody, &refusal) == nil {
+			ae.Reason, ae.RecordID = refusal.Reason, refusal.RecordID
+		}
+		return resp.StatusCode, ae
 	}
 
 	if result != nil && len(respBody) > 0 {
