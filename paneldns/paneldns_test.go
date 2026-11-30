@@ -318,3 +318,24 @@ func TestNormaliseFQDN(t *testing.T) {
 		}
 	}
 }
+
+// The remembered ID can go stale (a zone sync may store the record under a
+// new ID); a 404 on it must fall back to the value search, not report success.
+func TestCleanUp_StaleRememberedIDFallsBackToValue(t *testing.T) {
+	noCNAME(t)
+	s := stub.New(t, "example.com")
+	p := newTestProvider(t, s)
+	if err := p.Present("example.com", "tok", "keyAuth"); err != nil {
+		t.Fatalf("Present: %v", err)
+	}
+	value := dns01.GetChallengeInfo("example.com", "keyAuth").Value
+	key := cacheKey("_acme-challenge.example.com", value)
+	p.recordIDs[key] = createdRecord{zoneID: 1, recordID: 999999}
+
+	if err := p.CleanUp("example.com", "tok", "keyAuth"); err != nil {
+		t.Fatalf("CleanUp: %v", err)
+	}
+	if got := s.TXT("example.com", "_acme-challenge"); len(got) != 0 {
+		t.Errorf("TXT left behind after stale-ID cleanup: %+v", got)
+	}
+}

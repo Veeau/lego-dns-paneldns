@@ -191,14 +191,18 @@ func (d *DNSProvider) cleanup(fqdn, value string) error {
 
 	if ok && created.recordID > 0 {
 		err := d.deleteRecord(created.zoneID, created.recordID)
-		if err == nil || isNotFound(err) {
+		if err == nil {
 			d.forget(key)
 			return nil
 		}
-		return fmt.Errorf("paneldns: delete record %d: %w", created.recordID, err)
+		if !isNotFound(err) {
+			return fmt.Errorf("paneldns: delete record %d: %w", created.recordID, err)
+		}
+		// 404: that ID is gone, but a zone sync may have stored the record
+		// under a new ID, so look for it by value below.
 	}
 
-	// Not created by this process (exec mode, or a restart): find it by value.
+	// Not created by this process (exec mode, a restart, or a 404 above): find it by value.
 	z, err := d.findZone(fqdn)
 	if err != nil {
 		return fmt.Errorf("paneldns: %w", err)
