@@ -281,11 +281,107 @@ func TestPresent_ApprovalQueueIsAnError(t *testing.T) {
 
 func TestPresent_SurfacesPanelDNSError(t *testing.T) {
 	s := stub.New(t, "example.com")
-	s.Add("example.com", "_acme-challenge", "TXT", "dup")
+	s.RefuseCreate = map[string]any{"error": "Record type TXT is not allowed on this package."}
 	p := newTestProvider(t, s)
-	err := p.ExecPresent("_acme-challenge.example.com", "dup")
-	if err == nil || !strings.Contains(err.Error(), "422") || !strings.Contains(err.Error(), "already has") {
+	err := p.ExecPresent("_acme-challenge.example.com", "v")
+	if err == nil || !strings.Contains(err.Error(), "422") || !strings.Contains(err.Error(), "not allowed on this package") {
 		t.Fatalf("want 422 with PanelDNS's message, got %v", err)
+	}
+}
+
+// A Present whose response was lost (the record was created, the client timed
+// out) is retried by lego; PanelDNS refuses the second create as a duplicate,
+// and the provider adopts the record its first create made.
+func TestPresent_RetryAfterLostResponseAdoptsRecord(t *testing.T) {
+	noCNAME(t)
+	s := stub.New(t, "example.com")
+	s.LoseNextCreate = true
+	p := newTestProvider(t, s)
+	info := dns01.GetChallengeInfo("example.com", "token.keyauth")
+
+	if err := p.Present("example.com", "token", "token.keyauth"); err == nil {
+		t.Fatal("first Present: want an error for the lost response")
+	}
+	if got := s.TXT("example.com", "_acme-challenge"); len(got) != 1 {
+		t.Fatalf("after the lost response: want the 1 record it created, got %+v", got)
+	}
+
+	if err := p.Present("example.com", "token", "token.keyauth"); err != nil {
+		t.Fatalf("retried Present: %v", err)
+	}
+	got := s.TXT("example.com", "_acme-challenge")
+	if len(got) != 1 || got[0].Content != info.Value {
+		t.Fatalf("after the retry: want exactly the 1 record, got %+v", got)
+	}
+	if len(s.RecordPages) != 0 {
+		t.Errorf("adopted by record_id, want no record listing, got %v", s.RecordPages)
+	}
+
+	if err := p.CleanUp("example.com", "token", "token.keyauth"); err != nil {
+		t.Fatalf("CleanUp: %v", err)
+	}
+	if fmt.Sprint(s.Deleted) != fmt.Sprint([]int{got[0].ID}) {
+		t.Errorf("want exactly one DELETE of record %d, got %v", got[0].ID, s.Deleted)
+	}
+	if left := s.Records(); len(left) != 0 {
+		t.Errorf("want no record left, got %+v", left)
+	}
+}
+
+// PanelDNS before DUP-RECORD-02 sends no reason or record_id: the record is
+// found by its value, and only that record is cleaned up.
+func TestPresent_RetryAgainstLegacyDuplicateFindsByValue(t *testing.T) {
+	s := stub.New(t, "example.com")
+	s.LegacyDuplicate = true
+	s.LoseNextCreate = true
+	other := s.Add("example.com", "_acme-challenge", "TXT", "the-other-challenge")
+	p := newTestProvider(t, s)
+
+	if err := p.ExecPresent("_acme-challenge.example.com", "mine"); err == nil {
+		t.Fatal("first Present: want an error for the lost response")
+	}
+	if err := p.ExecPresent("_acme-challenge.example.com", "mine"); err != nil {
+		t.Fatalf("retried Present: %v", err)
+	}
+	if len(s.RecordPages) != 1 {
+		t.Errorf("want one record listing to find the value, got %v", s.RecordPages)
+	}
+	if err := p.ExecCleanup("_acme-challenge.example.com", "mine"); err != nil {
+		t.Fatalf("CleanUp: %v", err)
+	}
+	if left := s.Records(); len(left) != 1 || left[0].ID != other {
+		t.Errorf("want only the other challenge's record left, got %+v", left)
+	}
+	if len(s.Deleted) != 1 {
+		t.Errorf("want exactly one DELETE, got %v", s.Deleted)
+	}
+}
+
+func TestPresent_OtherUnprocessableIsAnError(t *testing.T) {
+	for name, refusal := range map[string]map[string]any{
+		"with another reason": {"error": "Record type TXT is not allowed on this package.", "reason": "type_not_allowed"},
+		"without a reason":    {"error": "Record limit reached."},
+		// duplicate_record naming no record, and no record holds the value.
+		"duplicate without an id": {"error": "This zone already has the record.", "reason": "duplicate_record"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := stub.New(t, "example.com")
+			s.RefuseCreate = refusal
+			p := newTestProvider(t, s)
+			err := p.ExecPresent("_acme-challenge.example.com", "v")
+			if err == nil || !strings.Contains(err.Error(), "422") || !strings.Contains(err.Error(), refusal["error"].(string)) {
+				t.Fatalf("want the 422 as an error, got %v", err)
+			}
+			if _, ok := refusal["reason"]; ok && refusal["reason"] != "duplicate_record" && len(s.RecordPages) != 0 {
+				t.Errorf("another reason: want no record listing, got %v", s.RecordPages)
+			}
+			if err := p.ExecCleanup("_acme-challenge.example.com", "v"); err != nil {
+				t.Fatalf("CleanUp: %v", err)
+			}
+			if len(s.Deleted) != 0 {
+				t.Errorf("nothing was created, want no DELETE, got %v", s.Deleted)
+			}
+		})
 	}
 }
 

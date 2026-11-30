@@ -68,7 +68,7 @@ Pre-built binaries for Linux, macOS, and Windows are on the [Releases](https://g
 
 ```sh
 # Linux amd64 example
-VERSION=0.1.0   # the release you want, from the Releases page
+VERSION=0.1.1   # the release you want, from the Releases page
 curl -fsSL "https://github.com/hostingsimple/lego-dns-paneldns/releases/download/v${VERSION}/lego-dns-paneldns_${VERSION}_linux_amd64.tar.gz" \
   | sudo tar xz -C /usr/local/bin lego-dns-paneldns
 lego-dns-paneldns --version
@@ -104,6 +104,7 @@ err = client.Challenge.SetDNS01Provider(provider)
 - If `_acme-challenge.<domain>` is a CNAME, lego follows it and the TXT record is written in the zone the CNAME points to, which must also be in PanelDNS.
 - Cleanup deletes the record ID that Present created. In exec mode every call is a new process, so cleanup instead finds the TXT record by its value, reading every page of the zone's records.
 - Requesting `example.com` and `*.example.com` together creates two TXT records at the same name; each cleanup removes only its own.
+- If Present is retried after a response was lost (the record was created, but the request timed out), PanelDNS refuses the second create as a duplicate (`422`, `"reason": "duplicate_record"` with the existing `record_id`). The provider adopts that record, so the retry succeeds and cleanup deletes it. Against a PanelDNS that sends no `reason`, it finds the record by its value instead: a challenge value is a fresh random digest, so a TXT record holding it is the provider's own. Any other `422` is still an error.
 
 ## Environment variables
 
@@ -124,6 +125,11 @@ go test ./...
 ```
 
 Tests run against an in-memory stub of the PanelDNS v1 API (`internal/stub`); they never contact a real PanelDNS.
+
+## Changes
+
+- **0.1.1**: a retried Present adopts the TXT record an earlier, lost request created, instead of failing on PanelDNS's duplicate `422`; cleanup deletes it.
+- **0.1.0**: first release.
 
 ## License
 
