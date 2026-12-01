@@ -496,9 +496,15 @@ func errorMessage(body []byte) string {
 	var e struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
+		Reason  string `json:"reason"`
 	}
 	if json.Unmarshal(body, &e) == nil {
 		if e.Error != "" {
+			if e.Reason == "token_restricted" {
+				return e.Error + " (token_restricted: this API token is limited to certain zones and records; " +
+					"create it with the \"ACME DNS-01\" preset for the zone being validated, " +
+					"and for the CNAME target zone if the challenge is delegated)"
+			}
 			return e.Error
 		}
 		if e.Message != "" {
