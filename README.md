@@ -74,7 +74,7 @@ Pre-built binaries for Linux, macOS, and Windows are on the [Releases](https://g
 
 ```sh
 # Linux amd64 example
-VERSION=0.1.1   # the release you want, from the Releases page
+VERSION=0.1.2   # the release you want, from the Releases page
 curl -fsSL "https://github.com/hostingsimple/lego-dns-paneldns/releases/download/v${VERSION}/lego-dns-paneldns_${VERSION}_linux_amd64.tar.gz" \
   | sudo tar xz -C /usr/local/bin lego-dns-paneldns
 lego-dns-paneldns --version
@@ -134,6 +134,7 @@ Tests run against an in-memory stub of the PanelDNS v1 API (`internal/stub`); th
 
 ## Changes
 
+- **0.1.2**: an error from a token limited to other records (PanelDNS `token_restricted`) now says so and points to the ACME DNS-01 preset; the README recommends that preset (PanelDNS 3.159.0+).
 - **0.1.1**: a retried Present adopts the TXT record an earlier, lost request created, instead of failing on PanelDNS's duplicate `422`; cleanup deletes it.
 - **0.1.0**: first release.
 
