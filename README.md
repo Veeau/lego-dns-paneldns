@@ -6,13 +6,19 @@ Go library and exec binary that lets [lego](https://github.com/go-acme/lego) —
 
 ## API token
 
-Create an API token in PanelDNS with these scopes:
+Create the token with the **ACME DNS-01** preset (PanelDNS 3.159.0 or later):
 
-- `zones:read` — find the zone that holds the challenge name
-- `records:read` — find the TXT record again at cleanup
-- `records:write` — create and delete the TXT record
+1. In PanelDNS, go to **Settings → API tokens → New token**.
+2. Under **Access**, choose **ACME DNS-01** and select the zones your certificates are for.
+3. Create the token and copy it; it is shown only once. Tokens look like `12|pdns_…`. Quote the value in shells and `.env` files, because `|` is the pipe character.
 
-Tokens look like `12|pdns_…`. Quote the value in shells and `.env` files, because `|` is the pipe character.
+The preset sets the scopes for you (`zones:read`, `records:read`, `records:write`) and limits the token to the zones you chose. In those zones it can only create and delete TXT records named `_acme-challenge` or `_acme-challenge.<anything>`. It cannot touch any other record, and every other zone is invisible to it, so a leaked token cannot be used to change your real DNS.
+
+**Older PanelDNS (before 3.159.0)** has no presets. Create a full-scope token instead, with `zones:read`, `records:read` and `records:write`. It still works with this tool, but it can change any record in your account, so keep it in a secrets store.
+
+**CNAME-delegated challenges.** If `_acme-challenge.example.com` is a CNAME to a name in another zone (for example `_acme-challenge.example.com CNAME _acme-challenge.other-zone.net`), the TXT record is written in the target zone. The token must reach that zone too: add it to the preset's zones, or use **Chosen zones and records** with a rule for the target zone and the name `_acme-challenge` (or `_acme-challenge.*`), type TXT, create and delete.
+
+**If the token lacks access.** PanelDNS answers a zone or record outside the token's limits with `404`, as if it did not exist, so a missing zone can also mean the token was not given that zone. A write the token's rules refuse on a zone it can see answers `403` with `{"reason":"token_restricted"}`; the exec binary and the Go library reports it as `token_restricted` with a hint. Fix it by making a new token (restrictions are fixed when a token is created) that covers the zone, then update the stored token.
 
 If your organisation requires approval for record changes, use a token whose user can write records without approval. A queued change (HTTP 202) is reported as an error, because the challenge cannot pass until the record exists.
 
@@ -68,7 +74,7 @@ Pre-built binaries for Linux, macOS, and Windows are on the [Releases](https://g
 
 ```sh
 # Linux amd64 example
-VERSION=0.1.1   # the release you want, from the Releases page
+VERSION=0.1.2   # the release you want, from the Releases page
 curl -fsSL "https://github.com/hostingsimple/lego-dns-paneldns/releases/download/v${VERSION}/lego-dns-paneldns_${VERSION}_linux_amd64.tar.gz" \
   | sudo tar xz -C /usr/local/bin lego-dns-paneldns
 lego-dns-paneldns --version
@@ -110,7 +116,7 @@ err = client.Challenge.SetDNS01Provider(provider)
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `PANELDNS_TOKEN` | **Yes** | — | API token (`<id>\|pdns_…`) with `zones:read`, `records:read`, `records:write` |
+| `PANELDNS_TOKEN` | **Yes** | — | API token (`<id>\|pdns_…`), ideally made with the ACME DNS-01 preset (see [API token](#api-token)) |
 | `PANELDNS_URL` | No | `https://app.paneldns.com` | PanelDNS instance URL |
 | `PANELDNS_TTL` | No | `60` | TXT record TTL in seconds; values outside PanelDNS's 60–86400 are clamped |
 | `PANELDNS_PROPAGATION_TIMEOUT` | No | `120` | Seconds to wait for DNS propagation (library mode; exec mode uses `EXEC_PROPAGATION_TIMEOUT`) |
@@ -128,6 +134,7 @@ Tests run against an in-memory stub of the PanelDNS v1 API (`internal/stub`); th
 
 ## Changes
 
+- **0.1.2**: an error from a token limited to other records (PanelDNS `token_restricted`) now says so and points to the ACME DNS-01 preset; the README recommends that preset (PanelDNS 3.159.0+).
 - **0.1.1**: a retried Present adopts the TXT record an earlier, lost request created, instead of failing on PanelDNS's duplicate `422`; cleanup deletes it.
 - **0.1.0**: first release.
 
